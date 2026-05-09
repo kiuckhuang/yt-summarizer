@@ -53,6 +53,9 @@ LLM_MODEL="${LLM_MODEL:-gpt-4o-mini}"
 # Caption language preference (override with .env)
 CAPTION_LANGUAGES="${CAPTION_LANGS:-zh-Hant,zh-Hans,en}"
 
+# Detected caption language (set during caption extraction)
+DETECTED_CAPTION_LANG=""
+
 # ─── Color Output ────────────────────────────────────────────────────────────
 
 RED='\033[0;31m'
@@ -195,6 +198,7 @@ with open('${METADATA_FILE}', 'w', encoding='utf-8') as f:
 # ─── Step 2: Get Transcript ──────────────────────────────────────────────────
 
 # Try YouTube's built-in captions (instant, free, often better than Whisper)
+# Sets DETECTED_CAPTION_LANG to the language code of the captions used
 try_captions() {
     info "Attempting to extract YouTube built-in captions..."
 
@@ -237,7 +241,11 @@ try_captions() {
 
         if [[ -n "${best_caption}" ]]; then
             cp "${best_caption}" "${CAPTION_FILE}"
-            ok "Captions extracted: ${best_caption}"
+            # Extract language code from filename (e.g., Lq-wedAiffo.zh-Hant.srt -> zh-Hant)
+            local lang_code
+            lang_code=$(basename "${best_caption}" | sed -E 's/^[^\.]+\.([^\.]+)\.srt$/\1/')
+            DETECTED_CAPTION_LANG="${lang_code}"
+            ok "Captions extracted: ${best_caption} (lang: ${lang_code})"
             # Clean up extra caption files
             for f in "${caption_files[@]}"; do
                 [[ "$f" != "${best_caption}" ]] && rm -f "$f"
@@ -374,7 +382,26 @@ generate_summary() {
     # Determine output language
     local output_lang="${LANGUAGE}"
     if [[ "${output_lang}" == "auto" ]]; then
-        output_lang="English"
+        # Use detected caption language, fallback to English
+        if [[ -n "${DETECTED_CAPTION_LANG}" ]]; then
+            case "${DETECTED_CAPTION_LANG}" in
+                zh-Hant) output_lang="Traditional Chinese" ;;
+                zh-Hans) output_lang="Simplified Chinese" ;;
+                en)      output_lang="English" ;;
+                ja)      output_lang="Japanese" ;;
+                ko)      output_lang="Korean" ;;
+                fr)      output_lang="French" ;;
+                de)      output_lang="German" ;;
+                es)      output_lang="Spanish" ;;
+                pt)      output_lang="Portuguese" ;;
+                ru)      output_lang="Russian" ;;
+                ar)      output_lang="Arabic" ;;
+                hi)      output_lang="Hindi" ;;
+                *)       output_lang="English" ;;
+            esac
+        else
+            output_lang="English"
+        fi
     fi
 
     # Build prompt based on format
