@@ -1,0 +1,39 @@
+# Models (can be large)
+models/*.bin
+models/*.ggml
+models/*.pt
+
+# Output directory
+output/
+
+# Temporary files
+*.tmp
+*.temp
+
+# Audio files
+*.mp3
+*.wav
+*.m4a
+*.flac
+
+# Transcript files
+*.lrc
+*.srt
+*.vtt
+*.txt
+
+# Summary files
+*.md
+*.html
+*.json
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Editor files
+*.swp
+*.swo
+*~
+.vscode/
+.idea/
