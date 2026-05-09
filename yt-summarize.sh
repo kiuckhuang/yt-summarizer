@@ -39,6 +39,19 @@ DEFAULT_FORMAT="markdown"
 DEFAULT_LANGUAGE="auto"
 CAPTION_LANGUAGES="zh-Hant,zh-Hans,en"  # Try these languages for captions
 
+# Load .env file if it exists (portable LLM config)
+if [[ -f "${SCRIPT_DIR}/.env" ]]; then
+    set -a
+    source "${SCRIPT_DIR}/.env"
+    set +a
+    info "Loaded LLM config from .env"
+fi
+
+# LLM defaults (override with .env)
+LLM_API_BASE="${LLM_API_BASE:-https://api.openai.com/v1}"
+LLM_API_KEY="${LLM_API_KEY:-}"
+LLM_MODEL="${LLM_MODEL:-gpt-4o-mini}"
+
 # ─── Color Output ────────────────────────────────────────────────────────────
 
 RED='\033[0;31m'
@@ -352,7 +365,6 @@ generate_summary() {
     # Determine output language
     local output_lang="${LANGUAGE}"
     if [[ "${output_lang}" == "auto" ]]; then
-        # Try to detect from video metadata or default to English
         output_lang="English"
     fi
 
@@ -412,41 +424,20 @@ Output ONLY valid JSON. No markdown, no code blocks. Output in ${output_lang}."
             ;;
     esac
 
-    # Check for LLM tools
-    local llm_cmd=""
-    if command -v llm &>/dev/null; then
-        llm_cmd="llm"
-    elif command -v claude &>/dev/null; then
-        llm_cmd="claude"
-    elif command -v chatgpt &>/dev/null; then
-        llm_cmd="chatgpt"
-    else
-        error "No LLM CLI found. Install with: brew install llm"
-        error "Or configure: llm add-model"
+    # Validate LLM config
+    if [[ -z "${LLM_API_BASE}" ]]; then
+        error "LLM_API_BASE not set. Create .env file with your API config."
+        error "Copy .env.example to .env and edit it."
         exit 1
     fi
 
-    # Try different models in priority order
-    local models=("gemini-2.0-flash" "gemini-1.5-flash" "gpt-4o-mini" "gpt-4o" "qwen3:4b" "llama3.1:8b")
-    local model_used=""
-
-    for model in "${models[@]}"; do
-        info "Trying model: ${model}"
-        if ${llm_cmd} -m "${model}" --help &>/dev/null 2>&1; then
-            model_used="${model}"
-            break
-        fi
-    done
-
-    if [[ -z "${model_used}" ]]; then
-        error "No LLM model available. Configure with: llm add-model"
+    if [[ -z "${LLM_MODEL}" ]]; then
+        error "LLM_MODEL not set. Create .env file with your API config."
         exit 1
     fi
 
-    ok "Using model: ${model_used}"
-
-    # Generate summary
-    info "Generating summary with ${model_used}..."
+    ok "Using model: ${LLM_MODEL}"
+    info "API: ${LLM_API_BASE}"
 
     # For long transcripts, chunk and summarize
     local transcript_size=$(wc -c < "${TRANSCRIPT_FILE}")
@@ -454,15 +445,51 @@ Output ONLY valid JSON. No markdown, no code blocks. Output in ${output_lang}."
         warn "Transcript is large (${transcript_size} bytes), may take longer..."
     fi
 
-    # Run LLM
-    cat "${TRANSCRIPT_FILE}" | ${llm_cmd} -m "${model_used}" -s "${prompt}" > "${SUMMARY_FILE}"
+    # Call OpenAI-compatible API directly
+    info "Generating summary..."
 
-    if [[ -s "${SUMMARY_FILE}" ]]; then
-        ok "Summary generated: ${SUMMARY_FILE}"
-    else
-        error "Summary generation failed (empty output)"
+    # Escape transcript for JSON
+    local transcript_content
+    transcript_content=$(cat "${TRANSCRIPT_FILE}" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read()))")
+
+    # Build request
+    local request
+    request=$(python3 -c "
+import json
+prompt = '''${prompt}'''
+transcript = ${transcript_content}
+messages = [
+    {'role': 'system', 'content': 'You are a helpful assistant that summarizes YouTube videos.'},
+    {'role': 'user', 'content': prompt + '\n\nTranscript:\n' + transcript}
+]
+print(json.dumps({'model': '${LLM_MODEL}', 'messages': messages}))
+")
+
+    # Call API
+    local response
+    response=$(curl -s "${LLM_API_BASE}/chat/completions" \
+        -H "Content-Type: application/json" \
+        -H "Authorization: Bearer ${LLM_API_KEY}" \
+        -d "${request}" 2>/dev/null)
+
+    if [[ -z "${response}" ]]; then
+        error "LLM API returned empty response"
+        error "Check your LLM_API_BASE and LLM_API_KEY in .env"
         exit 1
     fi
+
+    # Extract content from response
+    local content
+    content=$(echo "${response}" | python3 -c "import sys,json; print(json.load(sys.stdin)['choices'][0]['message']['content'])" 2>/dev/null)
+
+    if [[ -z "${content}" ]]; then
+        error "Failed to parse LLM response"
+        echo "${response}" | head -20
+        exit 1
+    fi
+
+    echo "${content}" > "${SUMMARY_FILE}"
+    ok "Summary generated: ${SUMMARY_FILE}"
 }
 
 # ─── Cleanup ─────────────────────────────────────────────────────────────────

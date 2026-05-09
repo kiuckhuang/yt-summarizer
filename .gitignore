@@ -3,6 +3,9 @@ models/*.bin
 models/*.ggml
 models/*.pt
 
+# Environment file (keep .env.example)
+.env
+
 # Output directory
 output/
 
