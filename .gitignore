@@ -25,10 +25,10 @@ output/
 *.vtt
 *.txt
 
-# Summary files
-*.md
-*.html
-*.json
+# Summary files (but not README)
+summaries/*.md
+summaries/*.html
+summaries/*.json
 
 # OS files
 .DS_Store
