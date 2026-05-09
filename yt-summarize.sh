@@ -51,7 +51,7 @@ LLM_API_KEY="${LLM_API_KEY:-}"
 LLM_MODEL="${LLM_MODEL:-gpt-4o-mini}"
 
 # Caption language preference (override with .env)
-CAPTION_LANGUAGES="${CAPTION_LANGS:-zh-Hant,yue,zh-Hans,en}"
+CAPTION_LANGUAGES="${CAPTION_LANGS:-yue,zh-Hant,zh-Hans,en}"
 
 # Detected caption language (set during caption extraction)
 DETECTED_CAPTION_LANG=""
