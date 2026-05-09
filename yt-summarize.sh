@@ -37,7 +37,6 @@ DEFAULT_MODEL="${SCRIPT_DIR}/models/whisper-large-v3-cantonese.bf16.bin"
 DEFAULT_OUTPUT="${SCRIPT_DIR}/output"
 DEFAULT_FORMAT="markdown"
 DEFAULT_LANGUAGE="auto"
-CAPTION_LANGUAGES="zh-Hant,zh-Hans,en"  # Try these languages for captions
 
 # Load .env file if it exists (portable LLM config)
 if [[ -f "${SCRIPT_DIR}/.env" ]]; then
@@ -50,6 +49,9 @@ fi
 LLM_API_BASE="${LLM_API_BASE:-https://api.openai.com/v1}"
 LLM_API_KEY="${LLM_API_KEY:-}"
 LLM_MODEL="${LLM_MODEL:-gpt-4o-mini}"
+
+# Caption language preference (override with .env)
+CAPTION_LANGUAGES="${CAPTION_LANGS:-zh-Hant,zh-Hans,en}"
 
 # ─── Color Output ────────────────────────────────────────────────────────────
 
