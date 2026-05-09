@@ -133,7 +133,10 @@ info "Video ID: ${VIDEO_ID}"
 
 # ─── Directory Setup ─────────────────────────────────────────────────────────
 
-mkdir -p "${OUTPUT_DIR}/{captions,transcripts,summaries,temp}"
+mkdir -p "${OUTPUT_DIR}/captions"
+mkdir -p "${OUTPUT_DIR}/transcripts"
+mkdir -p "${OUTPUT_DIR}/summaries"
+mkdir -p "${OUTPUT_DIR}/temp"
 
 CAPTION_DIR="${OUTPUT_DIR}/captions"
 TRANSCRIPT_DIR="${OUTPUT_DIR}/transcripts"
@@ -160,18 +163,21 @@ fetch_metadata() {
         duration=$(yt-dlp --print duration_string --no-warnings "${YT_URL}" 2>/dev/null || echo "Unknown")
         upload_date=$(yt-dlp --print upload_date --no-warnings "${YT_URL}" 2>/dev/null || echo "Unknown")
 
-        # Save metadata
-        cat > "${METADATA_FILE}" <<EOF
-{
-    "video_id": "${VIDEO_ID}",
-    "title": "$(echo "${title}" | sed 's/"/\\"/g')",
-    "channel": "$(echo "${channel}" | sed 's/"/\\"/g')",
-    "description": "$(echo "${description}" | head -c 500 | sed 's/"/\\"/g')",
-    "duration": "${duration}",
-    "upload_date": "${upload_date}",
-    "processed_at": "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+        # Save metadata using python3 for proper JSON encoding
+        python3 -c "
+import json
+metadata = {
+    'video_id': '${VIDEO_ID}',
+    'title': '''${title}''',
+    'channel': '''${channel}''',
+    'description': '''${description}''',
+    'duration': '${duration}',
+    'upload_date': '${upload_date}',
+    'processed_at': '$(date -u +%Y-%m-%dT%H:%M:%SZ)'
 }
-EOF
+with open('${METADATA_FILE}', 'w', encoding='utf-8') as f:
+    json.dump(metadata, f, ensure_ascii=False, indent=4)
+"
         ok "Title: ${title}"
         ok "Channel: ${channel}"
         ok "Duration: ${duration}"
@@ -202,15 +208,12 @@ try_captions() {
         langs="zh-Hant,zh-Hans,en,ja,ko,fr,de,es,pt,ru,ar,hi"
     fi
 
-    # Download captions using yt-dlp
+    # Download captions using yt-dlp (only subtitles, no video/audio)
     yt-dlp \
         --write-sub \
         --write-auto-sub \
         --sub-format srt \
         --sub-lang "${langs}" \
-        --skip-video \
-        --no-audio \
-        --no-warnings \
         -o "${CAPTION_DIR}/${VIDEO_ID}" \
         "${YT_URL}" 2>/dev/null
 
@@ -233,6 +236,10 @@ try_captions() {
         if [[ -n "${best_caption}" ]]; then
             cp "${best_caption}" "${CAPTION_FILE}"
             ok "Captions extracted: ${best_caption}"
+            # Clean up extra caption files
+            for f in "${caption_files[@]}"; do
+                [[ "$f" != "${best_caption}" ]] && rm -f "$f"
+            done
             return 0
         fi
     fi
@@ -312,9 +319,10 @@ get_transcript() {
     # Try captions first (unless whisper-only mode)
     if [[ "${WHISPER_ONLY}" != true ]]; then
         if try_captions; then
-            # Convert SRT to plain text
-            sed '/^[0-9]*$/d; /^[0-9]*:[0-9]*:[0-9]*,[0-9]* -> [0-9]*:[0-9]*:[0-9]*,[0-9]*$/d; /^$/d' \
-                "${CAPTION_FILE}" > "${TRANSCRIPT_FILE}"
+            # Convert SRT to plain text (remove timestamps, sequence numbers, empty lines)
+            grep -v '^[0-9]*$' "${CAPTION_FILE}" | \
+                grep -v '^[0-9]\{2\}:[0-9]\{2\}:[0-9]\{2\}' | \
+                grep -v '^$' > "${TRANSCRIPT_FILE}"
             transcript_content="${TRANSCRIPT_FILE}"
         elif [[ "${SKIP_WHISPER}" == true ]]; then
             error "No captions found and --skip-whisper is set"
@@ -447,28 +455,32 @@ Output ONLY valid JSON. No markdown, no code blocks. Output in ${output_lang}."
     # Call OpenAI-compatible API directly
     info "Generating summary..."
 
-    # Escape transcript for JSON
-    local transcript_content
-    transcript_content=$(cat "${TRANSCRIPT_FILE}" | python3 -c "import sys,json; print(json.dumps(sys.stdin.read()))")
+    # Read transcript
+    local transcript
+    transcript=$(cat "${TRANSCRIPT_FILE}")
 
-    # Build request
+    # Build JSON request using python3 for proper escaping
     local request
-    request=$(python3 -c "
+    request=$(python3 <<PYEOF
 import json
-prompt = '''${prompt}'''
-transcript = ${transcript_content}
+
+prompt = """${prompt}"""
+transcript = """${transcript}"""
+
 messages = [
-    {'role': 'system', 'content': 'You are a helpful assistant that summarizes YouTube videos.'},
-    {'role': 'user', 'content': prompt + '\n\nTranscript:\n' + transcript}
+    {"role": "system", "content": "You are a helpful assistant that summarizes YouTube videos."},
+    {"role": "user", "content": prompt + "\n\nTranscript:\n" + transcript}
 ]
-print(json.dumps({'model': '${LLM_MODEL}', 'messages': messages}))
-")
+
+print(json.dumps({"model": "${LLM_MODEL}", "messages": messages}, ensure_ascii=False))
+PYEOF
+)
 
     # Call API
     local response
     response=$(curl -s "${LLM_API_BASE}/chat/completions" \
         -H "Content-Type: application/json" \
-        -H "Authorization: Bearer ${LLM_API_KEY}" \
+        -H "Authorization: Bearer ${LLM_API_KEY:-}" \
         -d "${request}" 2>/dev/null)
 
     if [[ -z "${response}" ]]; then
