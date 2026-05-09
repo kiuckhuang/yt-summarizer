@@ -51,7 +51,7 @@ LLM_API_KEY="${LLM_API_KEY:-}"
 LLM_MODEL="${LLM_MODEL:-gpt-4o-mini}"
 
 # Caption language preference (override with .env)
-CAPTION_LANGUAGES="${CAPTION_LANGS:-zh-Hant,zh-Hans,en}"
+CAPTION_LANGUAGES="${CAPTION_LANGS:-zh-Hant,yue,zh-Hans,en}"
 
 # Detected caption language (set during caption extraction)
 DETECTED_CAPTION_LANG=""
@@ -387,6 +387,7 @@ generate_summary() {
             case "${DETECTED_CAPTION_LANG}" in
                 zh-Hant) output_lang="Traditional Chinese" ;;
                 zh-Hans) output_lang="Simplified Chinese" ;;
+                yue)     output_lang="Cantonese (Traditional Chinese)" ;;
                 en)      output_lang="English" ;;
                 ja)      output_lang="Japanese" ;;
                 ko)      output_lang="Korean" ;;
