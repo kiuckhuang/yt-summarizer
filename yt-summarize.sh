@@ -44,7 +44,6 @@ if [[ -f "${SCRIPT_DIR}/.env" ]]; then
     set -a
     source "${SCRIPT_DIR}/.env"
     set +a
-    info "Loaded LLM config from .env"
 fi
 
 # LLM defaults (override with .env)
