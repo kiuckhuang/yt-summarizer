@@ -9,6 +9,7 @@ YouTube video summarizer with smart transcript extraction and AI-powered summari
 - **Multiple output formats**: Markdown, HTML, JSON
 - **Metadata-aware**: Includes video title, channel, description in prompt for better context
 - **Caching**: Reuses existing captions, transcripts, and summaries
+- **Lower request profile**: Uses a single metadata extraction pass and skips YouTube manifest extraction when only metadata/captions are needed
 - **Model fallback**: Tries multiple LLM models automatically
 
 ## Quick Start
@@ -45,6 +46,14 @@ cp .env.example .env
 # Edit .env with your API credentials
 nano .env
 ```
+
+`yt-dlp` request behavior:
+
+- Metadata is fetched once per video and cached in `output/summaries/<video_id>.json`
+- Caption and metadata passes use `youtube:skip=hls,dash` to avoid manifest requests that are unnecessary for summarization
+- `--ultra-low-request` also uses `player_skip=initial_data`, which reduces requests further but may drop some metadata on certain videos
+- If that is too aggressive for a specific video, set `YT_DLP_YOUTUBE_LIGHT_EXTRACTOR_ARGS=""` in `.env`
+- You can separately tune the ultra mode with `YT_DLP_YOUTUBE_ULTRA_LIGHT_EXTRACTOR_ARGS` in `.env`
 
 **Example `.env` files:**
 
@@ -87,6 +96,9 @@ LLM_MODEL="qwen2.5:7b"
 
 # Clean up temp files after processing
 ./yt-summarize.sh https://youtube.com/watch?v=XXX --cleanup
+
+# Reduce metadata/caption extractor requests further
+./yt-summarize.sh https://youtu.be/XXX --ultra-low-request --skip-whisper
 ```
 
 ## Pipeline

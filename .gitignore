@@ -40,3 +40,7 @@ Thumbs.db
 *~
 .vscode/
 .idea/
+
+# Python cache
+__pycache__/
+*.py[cod]

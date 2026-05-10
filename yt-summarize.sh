@@ -20,6 +20,7 @@
 #   -w, --whisper-only        Use Whisper only, skip captions
 #   -c, --cleanup             Clean up temporary files after processing
 #   -r, --retry-captions      Retry caption extraction with multiple languages
+#   -u, --ultra-low-request   Reduce yt-dlp metadata/caption requests further (may miss some metadata)
 #   -h, --help                Show this help message
 #
 # Examples:
@@ -27,13 +28,19 @@
 #   ./yt-summarize.sh dQw4w9WgXcQ -o ./summaries -f markdown
 #   ./yt-summarize.sh https://youtu.be/XXX --skip-whisper
 #   ./yt-summarize.sh https://youtube.com/shorts/XXX --whisper-only
+#   ./yt-summarize.sh https://youtu.be/XXX --ultra-low-request --skip-whisper
 
 set -euo pipefail
 
 # ─── Configuration ───────────────────────────────────────────────────────────
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-DEFAULT_MODEL="${SCRIPT_DIR}/models/whisper-large-v3-cantonese.bf16.bin"
+METADATA_SUMMARY_SCRIPT="${SCRIPT_DIR}/scripts/metadata_summary.py"
+WRITE_METADATA_SCRIPT="${SCRIPT_DIR}/scripts/write_metadata.py"
+PROMPT_METADATA_SCRIPT="${SCRIPT_DIR}/scripts/prompt_metadata.py"
+BUILD_LLM_REQUEST_SCRIPT="${SCRIPT_DIR}/scripts/build_llm_request.py"
+JSON_GET_SCRIPT="${SCRIPT_DIR}/scripts/json_get.py"
+DEFAULT_MODEL_FALLBACK="${SCRIPT_DIR}/models/whisper-large-v3-cantonese.bf16.bin"
 DEFAULT_OUTPUT="${SCRIPT_DIR}/output"
 DEFAULT_FORMAT="markdown"
 DEFAULT_LANGUAGE="auto"
@@ -50,11 +57,41 @@ LLM_API_BASE="${LLM_API_BASE:-https://api.openai.com/v1}"
 LLM_API_KEY="${LLM_API_KEY:-}"
 LLM_MODEL="${LLM_MODEL:-gpt-4o-mini}"
 
+# Whisper model path (override with .env)
+DEFAULT_MODEL="${WHISPER_MODEL_PATH:-${DEFAULT_MODEL_FALLBACK}}"
+
+# Whisper binary path (override with .env)
+DEFAULT_WHISPER_BINARY="${WHISPER_BINARY_PATH:-}"
+
 # Caption language preference (override with .env)
 CAPTION_LANGUAGES="${CAPTION_LANGS:-yue,zh-Hant,zh-Hans,en}"
 
+# Reduce YouTube extractor fan-out for metadata/captions without touching audio reliability.
+YT_DLP_YOUTUBE_LIGHT_EXTRACTOR_ARGS="${YT_DLP_YOUTUBE_LIGHT_EXTRACTOR_ARGS:-youtube:skip=hls,dash}"
+YT_DLP_YOUTUBE_ULTRA_LIGHT_EXTRACTOR_ARGS="${YT_DLP_YOUTUBE_ULTRA_LIGHT_EXTRACTOR_ARGS:-youtube:skip=hls,dash;player_skip=initial_data}"
+
+# Keep yt-dlp extraction conservative: one-video scope and no noisy output.
+YT_DLP_BASE_ARGS=(--no-warnings --no-playlist)
+
 # Detected caption language (set during caption extraction)
 DETECTED_CAPTION_LANG=""
+
+yt_dlp_run() {
+    command yt-dlp "${YT_DLP_BASE_ARGS[@]}" "$@"
+}
+
+yt_dlp_light_run() {
+    local extractor_args="${YT_DLP_YOUTUBE_LIGHT_EXTRACTOR_ARGS}"
+    if [[ "${ULTRA_LOW_REQUEST}" == true ]]; then
+        extractor_args="${YT_DLP_YOUTUBE_ULTRA_LIGHT_EXTRACTOR_ARGS}"
+    fi
+
+    if [[ -n "${extractor_args}" ]]; then
+        command yt-dlp "${YT_DLP_BASE_ARGS[@]}" --extractor-args "${extractor_args}" "$@"
+    else
+        command yt-dlp "${YT_DLP_BASE_ARGS[@]}" "$@"
+    fi
+}
 
 # ─── Color Output ────────────────────────────────────────────────────────────
 
@@ -72,7 +109,7 @@ error() { echo -e "${RED}[✗]${NC} $*" >&2; }
 # ─── Help ────────────────────────────────────────────────────────────────────
 
 show_help() {
-    head -24 "$0" | grep '^#' | sed 's/^# \?//'
+    head -32 "$0" | grep '^#' | sed 's/^# \?//'
     exit 0
 }
 
@@ -86,6 +123,7 @@ SKIP_WHISPER=false
 WHISPER_ONLY=false
 CLEANUP=false
 RETRY_CAPTIONS=false
+ULTRA_LOW_REQUEST=false
 YT_URL=""
 
 while [[ $# -gt 0 ]]; do
@@ -99,6 +137,7 @@ while [[ $# -gt 0 ]]; do
         -w|--whisper-only) WHISPER_ONLY=true ;;
         -c|--cleanup) CLEANUP=true ;;
         -r|--retry-captions) RETRY_CAPTIONS=true ;;
+        -u|--ultra-low-request) ULTRA_LOW_REQUEST=true ;;
         -*) error "Unknown option: $1"; show_help ;;
         *) YT_URL="$1" ;;
     esac
@@ -158,40 +197,40 @@ METADATA_FILE="${SUMMARY_DIR}/${VIDEO_ID}.json"
 fetch_metadata() {
     info "Fetching video metadata..."
 
-    local title channel description duration upload_date
+    local title="Unknown Title"
+    local channel="Unknown Channel"
+    local duration="Unknown"
+    local metadata_summary=""
 
-    # Try to get metadata using yt-dlp
-    if command -v yt-dlp &>/dev/null; then
-        title=$(yt-dlp --print title --no-warnings "${YT_URL}" 2>/dev/null || echo "Unknown Title")
-        channel=$(yt-dlp --print uploader --no-warnings "${YT_URL}" 2>/dev/null || echo "Unknown Channel")
-        description=$(yt-dlp --print description --no-warnings "${YT_URL}" 2>/dev/null || echo "")
-        duration=$(yt-dlp --print duration_string --no-warnings "${YT_URL}" 2>/dev/null || echo "Unknown")
-        upload_date=$(yt-dlp --print upload_date --no-warnings "${YT_URL}" 2>/dev/null || echo "Unknown")
-
-        # Save metadata using python3 for proper JSON encoding
-        python3 -c "
-import json
-metadata = {
-    'video_id': '${VIDEO_ID}',
-    'title': '''${title}''',
-    'channel': '''${channel}''',
-    'description': '''${description}''',
-    'duration': '${duration}',
-    'upload_date': '${upload_date}',
-    'processed_at': '$(date -u +%Y-%m-%dT%H:%M:%SZ)'
-}
-with open('${METADATA_FILE}', 'w', encoding='utf-8') as f:
-    json.dump(metadata, f, ensure_ascii=False, indent=4)
-"
+    if [[ -f "${METADATA_FILE}" ]] && [[ -s "${METADATA_FILE}" ]]; then
+        metadata_summary=$(python3 "${METADATA_SUMMARY_SCRIPT}" "${METADATA_FILE}" 2>/dev/null || true)
+        if [[ -n "${metadata_summary}" ]]; then
+            IFS=$'\t' read -r title channel duration <<<"${metadata_summary}"
+        fi
+        ok "Reusing existing metadata: ${METADATA_FILE}"
         ok "Title: ${title}"
         ok "Channel: ${channel}"
         ok "Duration: ${duration}"
+        return 0
+    fi
+
+    if command -v yt-dlp &>/dev/null; then
+        local raw_metadata_file="${TEMP_DIR}/${VIDEO_ID}.metadata.raw.json"
+        if yt_dlp_light_run --skip-download --dump-single-json "${YT_URL}" >"${raw_metadata_file}" 2>/dev/null; then
+            metadata_summary=$(python3 "${WRITE_METADATA_SCRIPT}" "${METADATA_FILE}" "${raw_metadata_file}" "${VIDEO_ID}" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" 2>/dev/null || true)
+            rm -f "${raw_metadata_file}"
+            if [[ -n "${metadata_summary}" ]]; then
+                IFS=$'\t' read -r title channel duration <<<"${metadata_summary}"
+            fi
+            ok "Title: ${title}"
+            ok "Channel: ${channel}"
+            ok "Duration: ${duration}"
+        else
+            rm -f "${raw_metadata_file}"
+            warn "yt-dlp metadata fetch failed, skipping metadata file"
+        fi
     else
         warn "yt-dlp not found, skipping metadata fetch"
-        title="Unknown Title"
-        channel="Unknown Channel"
-        description=""
-        duration="Unknown"
     fi
 }
 
@@ -215,7 +254,8 @@ try_captions() {
     fi
 
     # Download captions using yt-dlp (only subtitles, no video/audio)
-    yt-dlp \
+    yt_dlp_light_run \
+        --skip-download \
         --write-sub \
         --write-auto-sub \
         --sub-format srt \
@@ -273,13 +313,19 @@ transcribe_with_whisper() {
     fi
 
     # Check for whisper tools
-    local whisper_cmd=""
-    if command -v whisper-cli &>/dev/null; then
+    local whisper_cmd="${DEFAULT_WHISPER_BINARY}"
+    if [[ -n "${whisper_cmd}" ]]; then
+        if [[ ! -x "${whisper_cmd}" ]]; then
+            error "Configured Whisper binary is not executable: ${whisper_cmd}"
+            return 1
+        fi
+    elif command -v whisper-cli &>/dev/null; then
         whisper_cmd="whisper-cli"
     elif command -v whisper &>/dev/null; then
         whisper_cmd="whisper"
     else
         error "No Whisper CLI found. Install with: brew install whisper-cpp"
+        error "Or set WHISPER_BINARY_PATH in .env"
         error "Or use: pip install faster-whisper"
         return 1
     fi
@@ -288,11 +334,10 @@ transcribe_with_whisper() {
     local audio_file="${TEMP_DIR}/${VIDEO_ID}.mp3"
     if [[ ! -f "${audio_file}" ]]; then
         info "Downloading audio..."
-        yt-dlp \
+        yt_dlp_run \
             -f 'ba[acodec^=mp3]/ba/b' \
             -x \
             --audio-format mp3 \
-            --no-warnings \
             -o "${audio_file}" \
             "${YT_URL}"
     fi
@@ -374,33 +419,49 @@ generate_summary() {
     local channel=""
     local description=""
     if [[ -f "${METADATA_FILE}" ]]; then
-        title=$(python3 -c "import json; print(json.load(open('${METADATA_FILE}'))['title'])" 2>/dev/null || echo "YouTube Video")
-        channel=$(python3 -c "import json; print(json.load(open('${METADATA_FILE}'))['channel'])" 2>/dev/null || echo "")
-        description=$(python3 -c "import json; print(json.load(open('${METADATA_FILE}'))['description'])" 2>/dev/null || echo "")
+        local prompt_metadata_file="${TEMP_DIR}/${VIDEO_ID}.prompt-metadata.json"
+        if python3 "${PROMPT_METADATA_SCRIPT}" "${METADATA_FILE}" "${prompt_metadata_file}" 2>/dev/null; then
+            title=$(python3 "${JSON_GET_SCRIPT}" "${prompt_metadata_file}" title 2>/dev/null || echo "YouTube Video")
+            channel=$(python3 "${JSON_GET_SCRIPT}" "${prompt_metadata_file}" channel 2>/dev/null || echo "")
+            description=$(python3 "${JSON_GET_SCRIPT}" "${prompt_metadata_file}" description 2>/dev/null || echo "")
+        fi
+        rm -f "${prompt_metadata_file}"
     fi
+
+    map_output_language() {
+        local lang_code="$1"
+        case "${lang_code}" in
+            zh-Hant) echo "Traditional Chinese" ;;
+            zh-Hans) echo "Simplified Chinese" ;;
+            yue)     echo "Traditional Hong Kong Chinese / Cantonese" ;;
+            en)      echo "English" ;;
+            ja)      echo "Japanese" ;;
+            ko)      echo "Korean" ;;
+            fr)      echo "French" ;;
+            de)      echo "German" ;;
+            es)      echo "Spanish" ;;
+            pt)      echo "Portuguese" ;;
+            ru)      echo "Russian" ;;
+            ar)      echo "Arabic" ;;
+            hi)      echo "Hindi" ;;
+            *)       echo "" ;;
+        esac
+    }
 
     # Determine output language
     local output_lang="${LANGUAGE}"
     if [[ "${output_lang}" == "auto" ]]; then
-        # Use detected caption language, fallback to English
+        # Use detected caption language, then caption preference order, then English.
         if [[ -n "${DETECTED_CAPTION_LANG}" ]]; then
-            case "${DETECTED_CAPTION_LANG}" in
-                zh-Hant) output_lang="Traditional Chinese" ;;
-                zh-Hans) output_lang="Simplified Chinese" ;;
-                yue)     output_lang="Cantonese (Traditional Chinese)" ;;
-                en)      output_lang="English" ;;
-                ja)      output_lang="Japanese" ;;
-                ko)      output_lang="Korean" ;;
-                fr)      output_lang="French" ;;
-                de)      output_lang="German" ;;
-                es)      output_lang="Spanish" ;;
-                pt)      output_lang="Portuguese" ;;
-                ru)      output_lang="Russian" ;;
-                ar)      output_lang="Arabic" ;;
-                hi)      output_lang="Hindi" ;;
-                *)       output_lang="English" ;;
-            esac
-        else
+            output_lang="$(map_output_language "${DETECTED_CAPTION_LANG}")"
+        fi
+
+        if [[ -z "${output_lang}" ]]; then
+            local preferred_lang="${CAPTION_LANGUAGES%%,*}"
+            output_lang="$(map_output_language "${preferred_lang}")"
+        fi
+
+        if [[ -z "${output_lang}" ]]; then
             output_lang="English"
         fi
     fi
@@ -485,33 +546,20 @@ Output ONLY valid JSON. No markdown, no code blocks. Output in ${output_lang}."
     # Call OpenAI-compatible API directly
     info "Generating summary..."
 
-    # Read transcript
-    local transcript
-    transcript=$(cat "${TRANSCRIPT_FILE}")
-
-    # Build JSON request using python3 for proper escaping
-    local request
-    request=$(python3 <<PYEOF
-import json
-
-prompt = """${prompt}"""
-transcript = """${transcript}"""
-
-messages = [
-    {"role": "system", "content": "You are a helpful assistant that summarizes YouTube videos."},
-    {"role": "user", "content": prompt + "\n\nTranscript:\n" + transcript}
-]
-
-print(json.dumps({"model": "${LLM_MODEL}", "messages": messages}, ensure_ascii=False))
-PYEOF
-)
+    # Build JSON request using python3 for proper escaping without passing large data via argv/env.
+    local prompt_file="${TEMP_DIR}/${VIDEO_ID}.llm-prompt.txt"
+    local request_file="${TEMP_DIR}/${VIDEO_ID}.llm-request.json"
+    printf '%s' "${prompt}" > "${prompt_file}"
+    python3 "${BUILD_LLM_REQUEST_SCRIPT}" "${prompt_file}" "${TRANSCRIPT_FILE}" "${request_file}" "${LLM_MODEL}"
 
     # Call API
     local response
     response=$(curl -s "${LLM_API_BASE}/chat/completions" \
         -H "Content-Type: application/json" \
         -H "Authorization: Bearer ${LLM_API_KEY:-}" \
-        -d "${request}" 2>/dev/null)
+        --data-binary "@${request_file}" 2>/dev/null)
+    rm -f "${prompt_file}"
+    rm -f "${request_file}"
 
     if [[ -z "${response}" ]]; then
         error "LLM API returned empty response"
@@ -521,7 +569,7 @@ PYEOF
 
     # Extract content from response
     local content
-    content=$(echo "${response}" | python3 -c "import sys,json; print(json.load(sys.stdin)['choices'][0]['message']['content'])" 2>/dev/null)
+    content=$(printf '%s' "${response}" | python3 "${JSON_GET_SCRIPT}" - choices.0.message.content 2>/dev/null)
 
     if [[ -z "${content}" ]]; then
         error "Failed to parse LLM response"
