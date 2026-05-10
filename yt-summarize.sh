@@ -16,6 +16,7 @@
 #   -o, --output <dir>        Output directory (default: ./output)
 #   -f, --format <format>     Output format: markdown (default), html, json
 #   -l, --language <lang>     Output language (default: auto-detect from video)
+#   -p, --summary-style <s>   Summary style: dense (default) or balanced
 #   -s, --skip-whisper        Skip Whisper, use captions only
 #   -w, --whisper-only        Use Whisper only, skip captions
 #   -c, --cleanup             Clean up temporary files after processing
@@ -26,6 +27,7 @@
 # Examples:
 #   ./yt-summarize.sh https://www.youtube.com/watch?v=dQw4w9WgXcQ
 #   ./yt-summarize.sh dQw4w9WgXcQ -o ./summaries -f markdown
+#   ./yt-summarize.sh dQw4w9WgXcQ --summary-style balanced
 #   ./yt-summarize.sh https://youtu.be/XXX --skip-whisper
 #   ./yt-summarize.sh https://youtube.com/shorts/XXX --whisper-only
 #   ./yt-summarize.sh https://youtu.be/XXX --ultra-low-request --skip-whisper
@@ -44,6 +46,7 @@ DEFAULT_MODEL_FALLBACK="${SCRIPT_DIR}/models/whisper-large-v3-cantonese.bf16.bin
 DEFAULT_OUTPUT="${SCRIPT_DIR}/output"
 DEFAULT_FORMAT="markdown"
 DEFAULT_LANGUAGE="auto"
+DEFAULT_SUMMARY_STYLE="dense"
 
 # Load .env file if it exists (portable LLM config)
 if [[ -f "${SCRIPT_DIR}/.env" ]]; then
@@ -119,6 +122,7 @@ MODEL_PATH="${DEFAULT_MODEL}"
 OUTPUT_DIR="${DEFAULT_OUTPUT}"
 FORMAT="${DEFAULT_FORMAT}"
 LANGUAGE="${DEFAULT_LANGUAGE}"
+SUMMARY_STYLE="${DEFAULT_SUMMARY_STYLE}"
 SKIP_WHISPER=false
 WHISPER_ONLY=false
 CLEANUP=false
@@ -133,6 +137,7 @@ while [[ $# -gt 0 ]]; do
         -o|--output) OUTPUT_DIR="$2"; shift ;;
         -f|--format) FORMAT="$2"; shift ;;
         -l|--language) LANGUAGE="$2"; shift ;;
+        -p|--summary-style) SUMMARY_STYLE="$2"; shift ;;
         -s|--skip-whisper) SKIP_WHISPER=true ;;
         -w|--whisper-only) WHISPER_ONLY=true ;;
         -c|--cleanup) CLEANUP=true ;;
@@ -470,57 +475,210 @@ generate_summary() {
     local prompt=""
     case "${FORMAT}" in
         markdown)
-            prompt="You are an expert video summarizer. Analyze this YouTube video transcript and provide a structured summary.
+            if [[ "${SUMMARY_STYLE}" == "balanced" ]]; then
+                prompt="You are an expert analyst creating clear, high-signal notes from a YouTube transcript.
 
 Video: ${title}
 Channel: ${channel}
 $( [[ -n "${description}" ]] && echo "Description: ${description:0:200}" )
 
 Instructions:
-1. **Overview**: 1-2 sentence summary of the video's main topic
-2. **Key Points**: 5-10 bullet points of the most important information
-3. **Timestamps**: Note important moments with approximate timestamps if available
-4. **Conclusion**: Brief takeaway or final thoughts
+1. Focus on the most important ideas, arguments, examples, and conclusions.
+2. Keep the summary structured and easy to scan.
+3. Use markdown headings for major sections and bullets for key supporting details.
+4. Include timestamps when they are clearly available in the transcript. Do not invent timestamps.
+5. Explain technical terms and acronyms briefly when they matter for understanding.
+6. Include major examples, notable quotes, important tradeoffs, and resources mentioned.
+7. Avoid filler, repetition, and overly minor details unless they materially change the meaning.
 
-Output in ${output_lang}. Use markdown formatting. Be concise but comprehensive."
+Required output structure:
+1. Title
+2. Overview
+3. Main Sections
+4. Key Takeaways: 8-12 bullets
+5. Glossary
+
+Quality bar:
+- Be accurate, specific, and readable.
+- Prefer clarity and signal density over maximum verbosity.
+- Stay faithful to the transcript and do not invent facts.
+
+Output in ${output_lang}. Use markdown formatting."
+            else
+                prompt="You are an expert analyst creating detailed study notes from a YouTube transcript. Read the full transcript carefully and do not skip important points.
+
+Video: ${title}
+Channel: ${channel}
+$( [[ -n "${description}" ]] && echo "Description: ${description:0:200}" )
+
+Instructions:
+1. Cover the full content, not just the headline ideas. Do not omit important supporting arguments, examples, caveats, comparisons, or conclusions.
+2. Use a hierarchical markdown outline.
+3. Use major section headings for the main topics.
+4. Use subheadings for subtopics when helpful.
+5. Under each section, include bullet points with the concrete details discussed.
+6. If timestamps are present in the transcript, include them before the relevant section or bullet. If timestamps are not available, do not invent them.
+7. When technical terms, jargon, or acronyms appear, explain them in simple language.
+8. Record examples, analogies, metaphors, and why they were used.
+9. Include notable direct quotes verbatim when they are memorable, important, or clarify the speaker's intent.
+10. If the transcript clearly references diagrams, slides, on-screen text, demos, or visuals, describe only what can be inferred from the transcript. Do not hallucinate unseen visual details.
+11. List books, papers, tools, websites, frameworks, or other resources mentioned.
+12. Preserve nuance: include disagreements, uncertainty, assumptions, tradeoffs, limitations, and action items.
+13. If code, formulas, commands, or structured procedures are discussed, capture them clearly in code blocks or bullets.
+
+Required output structure:
+1. Title
+2. Detailed Notes
+3. High-Level Summary: one strong paragraph
+4. Key Takeaways: 10-15 bullets
+5. Glossary: technical terms and definitions
+
+Quality bar:
+- Be insightful, specific, and information-dense.
+- Prefer completeness over brevity.
+- Stay faithful to the transcript and do not invent facts.
+- If a point seems repetitive but adds nuance, keep the nuance instead of collapsing everything into one vague bullet.
+
+Output in ${output_lang}. Use markdown formatting."
+            fi
             ;;
         html)
-            prompt="You are an expert video summarizer. Analyze this YouTube video transcript and provide a structured summary in HTML.
+            if [[ "${SUMMARY_STYLE}" == "balanced" ]]; then
+                prompt="You are an expert analyst creating clear, high-signal notes from a YouTube transcript.
 
 Video: ${title}
 Channel: ${channel}
 $( [[ -n "${description}" ]] && echo "Description: ${description:0:200}" )
 
 Instructions:
-1. Include a title section with the video title
-2. Add an overview paragraph
-3. List key points as an HTML unordered list
-4. Include a timeline section for important moments
-5. Add a conclusion section
+1. Focus on the most important ideas, arguments, examples, and conclusions.
+2. Organize the output as clean HTML with sections and lists.
+3. Include timestamps only when they are clearly available in the transcript.
+4. Explain important technical terms briefly.
+5. Include major examples, notable quotes, tradeoffs, and resources mentioned.
+6. Avoid filler, repetition, and overly minor details unless they materially change the meaning.
 
-Output ONLY valid HTML (no markdown, no code blocks). Use semantic HTML5 elements. Style with inline CSS for readability. Output in ${output_lang}."
+Required output structure:
+1. Title
+2. Overview
+3. Main Sections
+4. Key Takeaways
+5. Glossary
+
+Output ONLY valid HTML. No markdown, no code blocks outside HTML. Use semantic HTML5 elements. Style with inline CSS for readability. Output in ${output_lang}."
+            else
+                prompt="You are an expert analyst creating detailed study notes from a YouTube transcript. Read the full transcript carefully and do not skip important points.
+
+Video: ${title}
+Channel: ${channel}
+$( [[ -n "${description}" ]] && echo "Description: ${description:0:200}" )
+
+Instructions:
+1. Cover the full content, not just the headline ideas. Do not omit important supporting arguments, examples, caveats, comparisons, or conclusions.
+2. Organize the output as a hierarchical HTML document with clear sections and subsections.
+3. Use headings for major topics and subtopics.
+4. Use lists for detailed points, definitions, examples, resources, and takeaways.
+5. If timestamps are present in the transcript, include them before the relevant section or list item. If timestamps are not available, do not invent them.
+6. Explain technical terms and acronyms in simple language.
+7. Include notable direct quotes when useful.
+8. If visuals are referenced in the transcript, describe only what can be reasonably inferred from the transcript.
+9. Capture code, commands, formulas, and procedures clearly using semantic HTML.
+
+Required output structure:
+1. Title
+2. Detailed Notes
+3. High-Level Summary
+4. Key Takeaways
+5. Glossary
+
+Output ONLY valid HTML. No markdown, no code blocks outside HTML. Use semantic HTML5 elements. Style with inline CSS for readability. Output in ${output_lang}."
+            fi
             ;;
         json)
-            prompt="You are an expert video summarizer. Analyze this YouTube video transcript and return a JSON object with the following structure:
+            if [[ "${SUMMARY_STYLE}" == "balanced" ]]; then
+                prompt="You are an expert analyst creating clear, high-signal notes from a YouTube transcript.
+
+Return a JSON object with the following structure:
 
 {
   \"title\": \"Video title\",
-  \"overview\": \"1-2 sentence summary\",
-  \"key_points\": [\"point 1\", \"point 2\", ...],
-  \"timestamps\": [{\"time\": \"00:00\", \"topic\": \"description\"}],
-  \"conclusion\": \"Brief takeaway\"
+  \"overview\": \"Short overview paragraph\",
+  \"sections\": [
+    {
+      \"section\": \"Major topic\",
+      \"timestamp\": \"HH:MM:SS or empty string\",
+      \"points\": [\"Important point\", \"Important point\"]
+    }
+  ],
+  \"key_takeaways\": [\"takeaway 1\", \"takeaway 2\"],
+  \"glossary\": [{\"term\": \"term\", \"definition\": \"definition\"}],
+  \"resources\": [\"resource 1\", \"resource 2\"]
 }
 
 Video: ${title}
 Channel: ${channel}
 
+Rules:
+- Focus on the most important ideas, arguments, examples, and conclusions.
+- Include timestamps only when available in the transcript.
+- Explain important technical terms clearly.
+- Include notable quotes, tradeoffs, and resources when present.
+- Avoid filler, repetition, and low-value minor details.
+- Stay faithful to the transcript and do not invent facts.
+
 Output ONLY valid JSON. No markdown, no code blocks. Output in ${output_lang}."
+            else
+                prompt="You are an expert analyst creating detailed study notes from a YouTube transcript. Read the full transcript carefully and do not skip important points.
+
+Return a JSON object with the following structure:
+
+{
+  \"title\": \"Video title\",
+  \"detailed_notes\": [
+    {
+      \"section\": \"Major topic\",
+      \"timestamp\": \"HH:MM:SS or empty string\",
+      \"summary\": \"Section summary\",
+      \"subtopics\": [
+        {
+          \"title\": \"Subtopic\",
+          \"timestamp\": \"HH:MM:SS or empty string\",
+          \"points\": [\"Detailed point\", \"Detailed point\"]
+        }
+      ]
+    }
+  ],
+  \"high_level_summary\": \"One strong paragraph\",
+  \"key_takeaways\": [\"takeaway 1\", \"takeaway 2\"],
+  \"glossary\": [{\"term\": \"term\", \"definition\": \"definition\"}],
+  \"resources\": [\"resource 1\", \"resource 2\"]
+}
+
+Video: ${title}
+Channel: ${channel}
+
+Rules:
+- Cover the full transcript, not just the headline ideas.
+- Do not omit important supporting arguments, examples, caveats, comparisons, or conclusions.
+- If timestamps are not available in the transcript, use an empty string instead of inventing them.
+- Explain technical terms and acronyms clearly.
+- Include notable quotes, examples, analogies, commands, formulas, and resources when present.
+- Stay faithful to the transcript and do not invent facts.
+
+Output ONLY valid JSON. No markdown, no code blocks. Output in ${output_lang}."
+            fi
             ;;
         *)
             error "Unknown format: ${FORMAT}"
             exit 1
             ;;
     esac
+
+    if [[ "${SUMMARY_STYLE}" != "dense" ]] && [[ "${SUMMARY_STYLE}" != "balanced" ]]; then
+        error "Unknown summary style: ${SUMMARY_STYLE}"
+        error "Use: dense or balanced"
+        exit 1
+    fi
 
     # Validate LLM config
     if [[ -z "${LLM_API_BASE}" ]]; then

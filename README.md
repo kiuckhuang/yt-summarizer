@@ -52,6 +52,7 @@ nano .env
 - Metadata is fetched once per video and cached in `output/summaries/<video_id>.json`
 - Caption and metadata passes use `youtube:skip=hls,dash` to avoid manifest requests that are unnecessary for summarization
 - `--ultra-low-request` also uses `player_skip=initial_data`, which reduces requests further but may drop some metadata on certain videos
+- `--summary-style dense` produces exhaustive study-note style output; `--summary-style balanced` is shorter and more selective
 - If that is too aggressive for a specific video, set `YT_DLP_YOUTUBE_LIGHT_EXTRACTOR_ARGS=""` in `.env`
 - You can separately tune the ultra mode with `YT_DLP_YOUTUBE_ULTRA_LIGHT_EXTRACTOR_ARGS` in `.env`
 
@@ -87,6 +88,9 @@ LLM_MODEL="qwen2.5:7b"
 
 # With options
 ./yt-summarize.sh dQw4w9WgXcQ -o ./summaries -f markdown -l "Traditional Chinese"
+
+# Balanced summary style
+./yt-summarize.sh dQw4w9WgXcQ --summary-style balanced
 
 # Skip Whisper (captions only)
 ./yt-summarize.sh https://youtu.be/XXX --skip-whisper
