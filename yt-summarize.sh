@@ -356,7 +356,8 @@ transcribe_with_whisper() {
 
     # Transcribe
     info "Transcribing with ${whisper_cmd}..."
-    local lrc_output="${TRANSCRIPT_DIR}/${VIDEO_ID}.lrc"
+    local lrc_output_base="${TRANSCRIPT_DIR}/${VIDEO_ID}"
+    local lrc_output="${lrc_output_base}.lrc"
 
     ${whisper_cmd} \
         -m "${MODEL_PATH}" \
@@ -365,8 +366,17 @@ transcribe_with_whisper() {
         -olrc \
         -fa \
         -sns \
-        --output-file "${lrc_output}" \
+        --output-file "${lrc_output_base}" \
         --no-speech-thold 0.4
+
+    if [[ ! -f "${lrc_output}" ]] && [[ -f "${lrc_output}.lrc" ]]; then
+        mv "${lrc_output}.lrc" "${lrc_output}"
+    fi
+
+    if [[ ! -f "${lrc_output}" ]]; then
+        error "Whisper did not produce expected LRC output: ${lrc_output}"
+        return 1
+    fi
 
     # Convert LRC to plain text (strip timestamps)
     sed 's/\[[0-9:]*\.[0-9]*\]//' "${lrc_output}" > "${TRANSCRIPT_FILE}"
@@ -456,20 +466,22 @@ generate_summary() {
     # Determine output language
     local output_lang="${LANGUAGE}"
     if [[ "${output_lang}" == "auto" ]]; then
-        # Use detected caption language, then caption preference order, then English.
-        if [[ -n "${DETECTED_CAPTION_LANG}" ]]; then
-            output_lang="$(map_output_language "${DETECTED_CAPTION_LANG}")"
-        fi
+        output_lang=""
 
-        if [[ -z "${output_lang}" ]]; then
-            local preferred_lang="${CAPTION_LANGUAGES%%,*}"
-            output_lang="$(map_output_language "${preferred_lang}")"
+        # Prefer configured summary language order, then detected caption language, then English.
+        local preferred_lang="${CAPTION_LANGUAGES%%,*}"
+        output_lang="$(map_output_language "${preferred_lang}")"
+
+        if [[ -z "${output_lang}" ]] && [[ -n "${DETECTED_CAPTION_LANG}" ]]; then
+            output_lang="$(map_output_language "${DETECTED_CAPTION_LANG}")"
         fi
 
         if [[ -z "${output_lang}" ]]; then
             output_lang="English"
         fi
     fi
+
+    info "Summary output language: ${output_lang}"
 
     # Build prompt based on format
     local prompt=""
@@ -502,6 +514,10 @@ Quality bar:
 - Be accurate, specific, and readable.
 - Prefer clarity and signal density over maximum verbosity.
 - Stay faithful to the transcript and do not invent facts.
+- The entire answer must be written in ${output_lang}.
+- Do not default to English.
+- Translate headings, explanations, summaries, and takeaways into ${output_lang}.
+- Keep original-language quotes only when useful, and add brief explanation in ${output_lang} when needed.
 
 Output in ${output_lang}. Use markdown formatting."
             else
@@ -538,6 +554,10 @@ Quality bar:
 - Prefer completeness over brevity.
 - Stay faithful to the transcript and do not invent facts.
 - If a point seems repetitive but adds nuance, keep the nuance instead of collapsing everything into one vague bullet.
+- The entire answer must be written in ${output_lang}.
+- Do not default to English.
+- Translate headings, explanations, summaries, and takeaways into ${output_lang}.
+- Keep original-language quotes only when useful, and add brief explanation in ${output_lang} when needed.
 
 Output in ${output_lang}. Use markdown formatting."
             fi
@@ -565,6 +585,11 @@ Required output structure:
 4. Key Takeaways
 5. Glossary
 
+Language rules:
+- The entire answer must be written in ${output_lang}.
+- Do not default to English.
+- Translate headings, explanations, summaries, and takeaways into ${output_lang}.
+
 Output ONLY valid HTML. No markdown, no code blocks outside HTML. Use semantic HTML5 elements. Style with inline CSS for readability. Output in ${output_lang}."
             else
                 prompt="You are an expert analyst creating detailed study notes from a YouTube transcript. Read the full transcript carefully and do not skip important points.
@@ -590,6 +615,11 @@ Required output structure:
 3. High-Level Summary
 4. Key Takeaways
 5. Glossary
+
+Language rules:
+- The entire answer must be written in ${output_lang}.
+- Do not default to English.
+- Translate headings, explanations, summaries, and takeaways into ${output_lang}.
 
 Output ONLY valid HTML. No markdown, no code blocks outside HTML. Use semantic HTML5 elements. Style with inline CSS for readability. Output in ${output_lang}."
             fi
@@ -625,6 +655,7 @@ Rules:
 - Include notable quotes, tradeoffs, and resources when present.
 - Avoid filler, repetition, and low-value minor details.
 - Stay faithful to the transcript and do not invent facts.
+- All string values must be written in ${output_lang} unless they are direct quotes, proper nouns, or titles that should remain in the original language.
 
 Output ONLY valid JSON. No markdown, no code blocks. Output in ${output_lang}."
             else
@@ -664,6 +695,7 @@ Rules:
 - Explain technical terms and acronyms clearly.
 - Include notable quotes, examples, analogies, commands, formulas, and resources when present.
 - Stay faithful to the transcript and do not invent facts.
+- All string values must be written in ${output_lang} unless they are direct quotes, proper nouns, or titles that should remain in the original language.
 
 Output ONLY valid JSON. No markdown, no code blocks. Output in ${output_lang}."
             fi
